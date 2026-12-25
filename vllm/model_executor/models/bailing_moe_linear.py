@@ -287,7 +287,7 @@ class BailingMoeV25(nn.Module):
                 "(softmax, None) or (sigmoid, not None)"
             )
         else:
-            self.score_function = "softmax"
+            self.score_function = "softmax" if correction_bias is None else "sigmoid"
 
         # Shared experts (using BailingMLP)
         if self.num_shared_experts > 0:

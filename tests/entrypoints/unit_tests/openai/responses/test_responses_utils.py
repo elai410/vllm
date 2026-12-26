@@ -1146,6 +1146,54 @@ class TestConstructInputMessagesInstructionsLeak:
         assert msgs[1] == {"role": "user", "content": "hello"}
 
 
+class TestConstructInputMessagesPreviousOutput:
+    """Previous output replayed through previous_response_id."""
+
+    def test_tool_call_precedes_its_result(self):
+        messages = construct_input_messages(
+            request_input=[make_function_call_output(call_id="call_1", output="65F")],
+            prev_msg=[{"role": "user", "content": "Weather in Paris?"}],
+            prev_response_output=[
+                make_reasoning_item(content_text="I need the weather tool."),
+                make_output_message("Let me check."),
+                make_function_call(
+                    call_id="call_1", name="get_weather", arguments='{"city": "Paris"}'
+                ),
+            ],
+        )
+
+        assert messages == [
+            {"role": "user", "content": "Weather in Paris?"},
+            {
+                "role": "assistant",
+                "content": "Let me check.",
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                            "name": "get_weather",
+                            "arguments": '{"city": "Paris"}',
+                        },
+                    }
+                ],
+            },
+            {"role": "tool", "content": "65F", "tool_call_id": "call_1"},
+        ]
+
+    def test_all_text_blocks_are_kept_before_tool_call(self):
+        message = make_output_message("Let me check. ")
+        message.content += make_output_message("One moment.").content
+
+        assistant, _ = construct_input_messages(
+            request_input=[make_function_call_output(call_id="call_1")],
+            prev_response_output=[message, make_function_call(call_id="call_1")],
+        )
+
+        assert assistant["content"] == "Let me check. One moment."
+        assert [call["id"] for call in assistant["tool_calls"]] == ["call_1"]
+
+
 class TestBuildResponseOutputItemsStatus:
     """Item `status` must follow the finish reason of the generation
     (#57998): a `length` cut marks the item that was cut `incomplete`."""

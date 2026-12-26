@@ -165,3 +165,40 @@ async def test_two_responses_with_same_prev_id(client: openai.AsyncOpenAI):
     print(response3_result)
     assert "John" in response3_result.output[-1].content[0].text
     assert "Mark" not in response3_result.output[-1].content[0].text
+
+
+@pytest.mark.asyncio
+async def test_previous_response_id_keeps_tool_call(client: openai.AsyncOpenAI):
+    response1 = await client.responses.create(
+        input="What is the weather in Paris?",
+        tools=[
+            {
+                "type": "function",
+                "name": "get_weather",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"city": {"type": "string"}},
+                    "required": ["city"],
+                },
+            }
+        ],
+        tool_choice="required",
+        temperature=0.0,
+    )
+    call = next(item for item in response1.output if item.type == "function_call")
+
+    # No tools here, so only the replayed call can put its name in the prompt.
+    response2 = await client.responses.create(
+        input=[
+            {
+                "type": "function_call_output",
+                "call_id": call.call_id,
+                "output": "It is foggy.",
+            }
+        ],
+        previous_response_id=response1.id,
+        max_output_tokens=16,
+        extra_body={"enable_response_messages": True},
+    )
+    prompt = response2.input_messages[0]["message"]
+    assert prompt.index("get_weather") < prompt.index("It is foggy.")

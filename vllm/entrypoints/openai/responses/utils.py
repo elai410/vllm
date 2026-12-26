@@ -460,16 +460,16 @@ def construct_input_messages(
         messages.extend(m for m in prev_msg if m.get("role") != "system")
     if prev_response_output is not None:
         # Add the previous output.
-        for output_item in prev_response_output:
-            # NOTE: We skip the reasoning output.
-            if isinstance(output_item, ResponseOutputMessage):
-                for content in output_item.content:
-                    messages.append(
-                        {
-                            "role": "assistant",
-                            "content": content.text,
-                        }
-                    )
+        # NOTE: We skip the reasoning output and server-side MCP calls.
+        messages.extend(
+            construct_chat_messages_with_tool_call(
+                [
+                    item
+                    for item in prev_response_output
+                    if item.type not in ("reasoning", "mcp_call")
+                ]
+            )
+        )
 
     # Append the new input.
     # Responses API supports simple text inputs without chat format.
@@ -611,10 +611,10 @@ def _construct_message_from_response_item(
             "reasoning": reasoning,
         }
     elif isinstance(item, ResponseOutputMessage):
-        # Assistant messages may legitimately have empty content (e.g. when the
-        # assistant emitted only a tool call). Fall back to empty string instead
-        # of crashing on item.content[0].text.
-        output_text = item.content[0].text if item.content else ""
+        # Content may be empty, e.g. when the assistant emitted only a tool call.
+        output_text = "".join(
+            part.text for part in item.content if part.type == "output_text"
+        )
         if prev_assistant_msg:
             previous_content = prev_assistant_msg.get("content")
             if previous_content is None:

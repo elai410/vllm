@@ -22,7 +22,12 @@ sampling_params = SamplingParams(temperature=0.8, top_p=0.95, seed=0)
     not current_platform.is_cuda_alike(),
     reason="fastsafetensors requires NVIDIA/AMD GPUs",
 )
-def test_model_loader_download_files(vllm_runner):
-    with vllm_runner(test_model, load_format="fastsafetensors") as llm:
+@pytest.mark.parametrize("extra_config", [{}, {"fastsafetensors_queue_size": 1}])
+def test_model_loader_download_files(vllm_runner, extra_config):
+    with vllm_runner(
+        test_model,
+        load_format="fastsafetensors",
+        model_loader_extra_config=extra_config,
+    ) as llm:
         deserialized_outputs = llm.generate(prompts, sampling_params)
         assert deserialized_outputs

@@ -11,7 +11,9 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
+from vllm.config.load import LoadConfig
 from vllm.model_executor.model_loader import weight_utils
+from vllm.model_executor.model_loader.default_loader import DefaultModelLoader
 from vllm.model_executor.model_loader.weight_utils import (
     download_weights_from_hf,
     fastsafetensors_weights_iterator,
@@ -78,13 +80,79 @@ def test_fastsafetensors_releases_distributed_group(monkeypatch, tmp_path, early
     assert events == ["create", "close", "destroy"]
 
 
+@pytest.mark.parametrize(
+    "extra_config,env,expected",
+    [
+        ({}, None, 0),
+        ({"fastsafetensors_queue_size": -1}, None, -1),
+        ({}, "2", 2),
+        ({"fastsafetensors_queue_size": 0}, "2", 0),
+    ],
+)
+def test_fastsafetensors_queue_size_reaches_parallel_loader(
+    monkeypatch, tmp_path, caplog_vllm, disable_log_dedup, extra_config, env, expected
+):
+    """The config option wins over the deprecated env var, which still works."""
+    queue_sizes = []
+
+    class FakeParallelLoader:
+        def __init__(self, queue_size, **kwargs):
+            queue_sizes.append(queue_size)
+
+        def iterate_weights(self):
+            yield "weight", torch.tensor(0)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(
+        "fastsafetensors.parallel_loader.ParallelLoader", FakeParallelLoader
+    )
+    monkeypatch.setattr(current_platform, "current_device", lambda: 0)
+    monkeypatch.delenv("VLLM_FASTSAFETENSORS_QUEUE_SIZE", raising=False)
+    if env is not None:
+        monkeypatch.setenv("VLLM_FASTSAFETENSORS_QUEUE_SIZE", env)
+
+    save_file({"weight": torch.tensor(0)}, str(tmp_path / "model.safetensors"))
+    loader = DefaultModelLoader(
+        LoadConfig(
+            load_format="fastsafetensors", model_loader_extra_config=extra_config
+        )
+    )
+    source = DefaultModelLoader.Source(str(tmp_path), revision=None)
+    assert [name for name, _ in loader._get_weights_iterator(source)] == ["weight"]
+
+    assert queue_sizes == [expected]
+    warned = any("VLLM_FASTSAFETENSORS_QUEUE_SIZE" in m for m in caplog_vllm.messages)
+    assert warned == (env is not None and not extra_config)
+
+
+@pytest.mark.parametrize(
+    "load_format,queue_size,match",
+    [
+        ("fastsafetensors", -2, "must be an integer >= -1"),
+        ("fastsafetensors", "1", "must be an integer >= -1"),
+        ("auto", 1, "Unexpected extra config keys"),
+    ],
+)
+def test_fastsafetensors_queue_size_rejects_invalid_config(
+    load_format, queue_size, match
+):
+    with pytest.raises(ValueError, match=match):
+        DefaultModelLoader(
+            LoadConfig(
+                load_format=load_format,
+                model_loader_extra_config={"fastsafetensors_queue_size": queue_size},
+            )
+        )
+
+
 @pytest.mark.skipif(
     not current_platform.is_cuda_alike(),
     reason="fastsafetensors requires NVIDIA/AMD GPUs",
 )
 @pytest.mark.parametrize("queue_size", [0, 1])
-def test_fastsafetensors_model_loader(monkeypatch, queue_size):
-    monkeypatch.setenv("VLLM_FASTSAFETENSORS_QUEUE_SIZE", str(queue_size))
+def test_fastsafetensors_model_loader(queue_size):
     with tempfile.TemporaryDirectory() as tmpdir:
         huggingface_hub.constants.HF_HUB_OFFLINE = False
         download_weights_from_hf(
@@ -96,7 +164,9 @@ def test_fastsafetensors_model_loader(monkeypatch, queue_size):
         fastsafetensors_tensors = {}
         hf_safetensors_tensors = {}
 
-        for name, tensor in fastsafetensors_weights_iterator(safetensors, True):
+        for name, tensor in fastsafetensors_weights_iterator(
+            safetensors, True, queue_size=queue_size
+        ):
             fastsafetensors_tensors[name] = tensor
 
         for name, tensor in safetensors_weights_iterator(safetensors, True):

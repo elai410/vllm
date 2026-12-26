@@ -1354,6 +1354,7 @@ def _fastsafetensors_process_group(world_size: int) -> Generator[Any, None, None
 def fastsafetensors_weights_iterator(
     hf_weights_files: list[str],
     use_tqdm_on_load: bool,
+    queue_size: int = 0,
 ) -> Generator[tuple[str, torch.Tensor], None, None]:
     """Iterate over the weights in the model safetensor files
     using fastsafetensor library.
@@ -1375,7 +1376,6 @@ def fastsafetensors_weights_iterator(
     # unwanted CUDA contexts on every device.
     nogds = world_size > 1
 
-    queue_size = envs.VLLM_FASTSAFETENSORS_QUEUE_SIZE
     # Tensors cannot be split, so shards with one over the chunk size are memory-mapped.
     mmap_files = [
         path

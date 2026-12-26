@@ -15,6 +15,7 @@ from transformers.utils import SAFE_WEIGHTS_INDEX_NAME
 
 from vllm.config import ModelConfig, get_current_vllm_config_or_none
 from vllm.config.load import LoadConfig
+from vllm.config.utils import get_from_deprecated_env_if_set
 from vllm.logger import init_logger
 from vllm.model_executor.layers.linear import StackedColumnParallelLinear
 from vllm.model_executor.layers.quantization.kv_cache import BaseKVCacheMethod
@@ -110,6 +111,8 @@ class DefaultModelLoader(BaseModelLoader):
             "num_threads",
             "enable_weights_track",
         }
+        if load_config.load_format == "fastsafetensors":
+            allowed_keys.add("fastsafetensors_queue_size")
         unexpected_keys = set(extra_config.keys()) - allowed_keys
 
         if unexpected_keys:
@@ -138,6 +141,25 @@ class DefaultModelLoader(BaseModelLoader):
         self.enable_weights_track: bool | None = extra_config.get(
             "enable_weights_track", None
         )
+
+        if load_config.load_format == "fastsafetensors":
+            queue_size = extra_config.get("fastsafetensors_queue_size")
+            if queue_size is None:
+                queue_size = int(
+                    get_from_deprecated_env_if_set(
+                        "VLLM_FASTSAFETENSORS_QUEUE_SIZE",
+                        removal_version="v0.39.0",
+                        field_name="fastsafetensors_queue_size in "
+                        "--model-loader-extra-config",
+                    )
+                    or 0
+                )
+            if type(queue_size) is not int or queue_size < -1:
+                raise ValueError(
+                    "fastsafetensors_queue_size must be an integer >= -1, "
+                    f"got {queue_size!r}"
+                )
+            self.fastsafetensors_queue_size = queue_size
 
         # The multi-thread loader ignores safetensors_load_strategy, so reject
         # the combination instead of silently dropping the requested strategy.
@@ -352,6 +374,7 @@ class DefaultModelLoader(BaseModelLoader):
                 weights_iterator = fastsafetensors_weights_iterator(
                     hf_weights_files,
                     self.load_config.use_tqdm_on_load,
+                    queue_size=self.fastsafetensors_queue_size,
                 )
             elif self.load_config.load_format == "instanttensor":
                 vllm_config = get_current_vllm_config_or_none()
